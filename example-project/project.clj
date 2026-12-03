@@ -10,7 +10,7 @@
                 *assert* true}
 
   :dependencies
-  [[org.clojure/clojure        "1.12.7"]
+  [[org.clojure/clojure        "1.12.8"]
    [org.clojure/clojurescript "1.12.145"]
    [org.clojure/core.async    "1.9.865"]
    [nrepl                       "1.8.0"] ; Optional, for Cider
@@ -19,7 +19,7 @@
    [com.taoensso/telemere       "1.4.0"] ; Optional, for logging
 
    ;; Choose (uncomment) a supported web server --------------
-   [http-kit "2.9.0-beta5"] ; Default
+   [http-kit "2.9.0-RC1"] ; Default
    ;; [org.immutant/web "x.y.z" :exclusions [ring/ring-core]]
    ;; [nginx-clojure/nginx-clojure-embed "x.y.z"]
    ;; [aleph "x.y.z"]

@@ -9,7 +9,7 @@
 
   :dependencies
   [[org.clojure/core.async "1.9.865"]
-   [com.taoensso/encore    "3.172.1"]
+   [com.taoensso/encore    "3.173.1"]
    [com.taoensso/trove     "1.2.0"]]
 
   :test-paths ["test" #_"src"]
@@ -17,9 +17,9 @@
   :profiles
   {;; :default [:base :system :user :provided :dev]
    :provided {:dependencies [[org.clojure/clojurescript "1.12.145"]
-                             [org.clojure/clojure       "1.12.7"]]}
+                             [org.clojure/clojure       "1.12.8"]]}
    :c1.13    {:dependencies [[org.clojure/clojure       "1.13.0-alpha11"]]}
-   :c1.12    {:dependencies [[org.clojure/clojure       "1.12.7"]]}
+   :c1.12    {:dependencies [[org.clojure/clojure       "1.12.8"]]}
    :c1.11    {:dependencies [[org.clojure/clojure       "1.11.4"]]}
 
    :graal-tests
@@ -35,10 +35,10 @@
    {:dependencies
     [[org.immutant/web               "2.1.10"]
      [nginx-clojure                  "0.6.0"]
-     [aleph                          "0.9.11"]
+     [aleph                          "0.9.12"]
      [macchiato/core                 "0.2.23"] ; 0.2.24+ needs `:target :nodejs`
      [luminus/ring-undertow-adapter  "1.5.2"]
-     [info.sunng/ring-jetty9-adapter "0.40.6"]
+     [info.sunng/ring-jetty9-adapter "0.40.7"]
      [ring/ring-core                            "1.15.6"]
      [ring/ring-jetty-adapter                   "1.15.6"]
      [org.ring-clojure/ring-websocket-protocols "1.15.6"]
@@ -63,7 +63,7 @@
     [[com.cognitect/transit-clj  "1.2.372"]
      [com.cognitect/transit-cljs "0.8.280"]
      [org.clojure/test.check     "1.1.3"]
-     [http-kit                   "2.9.0-beta5"]]
+     [http-kit                   "2.9.0-RC1"]]
 
     :plugins
     [[lein-pprint    "1.3.2"]
