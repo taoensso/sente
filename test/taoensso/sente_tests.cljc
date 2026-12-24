@@ -542,6 +542,93 @@
                (mapv #(unpack-sync packer true %) @(:sent_ anon))))))))
 
 #?(:clj
+   (deftest test-server>clients-broadcast
+     (testing "Broadcasts pack a message once and share it with everyone who needs it"
+       (let [connections_   (atom [])
+             adapter        (recording-sch-adapter connections_)
+             base-packer    (ep/get-packer)
+             packed-events_ (atom [])
+             packer
+             (reify i/IPacker2
+               (pack [_ ws? value cb-fn]
+                 (swap! packed-events_ conj (first value))
+                 (i/pack base-packer ws? value cb-fn))
+               (unpack [_ ws? packed cb-fn]
+                 (i/unpack base-packer ws? packed cb-fn)))
+             server
+             (sente/make-channel-socket-server!
+               adapter
+               {:csrf-token-fn    (constantly :sente/skip-CSRF-check)
+                :packer           packer
+                :ws-kalive-ms     nil
+                :send-buf-ms-ws   60000
+                :send-buf-ms-ajax 60000})
+             connect!
+             (fn [uid client-id]
+               ((:ajax-get-or-ws-handshake-fn server)
+                {:websocket? true
+                 :params     {:client-id client-id}
+                 :session    {:uid uid}})
+               (peek @connections_))
+             conn-a1        (connect! ::user-a "a1")
+             conn-a2        (connect! ::user-a "a2")
+             conn-b         (connect! ::user-b "b1")
+             anon           (connect! nil "guest")
+             received
+             (fn [conn]
+               (mapv #(unpack-sync base-packer true %) @(:sent_ conn)))]
+
+         (doseq [conn @connections_]
+           (reset! (:sent_ conn) []))
+         (reset! packed-events_ []) ; Discard what was packed during handshake
+
+         ((:send-fn server) ::user-a [::push 1])
+         ((:broadcast-fn server) [::user-a ::user-b] [::push 2])
+
+         ;; One pack for the push flushed before the broadcast, one for
+         ;; the broadcast itself
+         (is (= [[[::push 1]] [[::push 2]]] @packed-events_))
+
+         (is (= [[[[::push 1]] nil] [[[::push 2]] nil]] (received conn-a1)))
+         (is (= (received conn-a1) (received conn-a2)))
+         (is (= [[[[::push 2]] nil]] (received conn-b)))
+         (is (= [] (received anon)))
+
+         ((:broadcast-fn server) :all [::push 3])
+
+         (doseq [conn @connections_]
+           (is (= [[[::push 3]] nil] (peek (received conn)))))))))
+
+#?(:clj
+   (deftest test-server>clients-broadcast-ajax
+     (doseq [[packer-id packer]
+             [[:text   (ep/get-packer)]
+              [:binary (mp/get-packer)]]]
+       (testing (str "Broadcast to a waiting Ajax poll with " (name packer-id))
+         (let [uid          ::ajax-user
+               connections_ (atom [])
+               server
+               (sente/make-channel-socket-server!
+                 (recording-sch-adapter connections_)
+                 {:csrf-token-fn (constantly :sente/skip-CSRF-check)
+                  :user-id-fn    (constantly uid)
+                  :packer        packer
+                  :lp-timeout-ms nil})
+               request!
+               (fn [params]
+                 ((:ajax-get-or-ws-handshake-fn server)
+                  {:params (merge {:client-id "client-1"} params)})
+                 (peek @connections_))]
+
+           (request! {:handshake? true})
+           (let [poll-conn (request! {})]
+             (is (empty? @(:sent_ poll-conn)))
+
+             ((:broadcast-fn server) [uid] [::push 1])
+             (is (= [[[[::push 1]] nil]]
+                   (mapv #(unpack-sync packer false %) @(:sent_ poll-conn))))))))))
+
+#?(:clj
    (deftest test-server-ajax-flow
      (doseq [[packer-id packer binary?]
              [[:text   (ep/get-packer) false]
