@@ -694,7 +694,7 @@
           nil)
 
         broadcast-fn ; server>users push, pack ev only once per broadcast
-        (fn [user-ids ev & [_opts]]
+        (fn [user-ids ev]
           (let [_ (assert-event ev)
                 _ (assert (not= [:chsk/close] ev)
                           "`broadcast-fn` doesn't support `[:chsk/close]`, use `send-fn` per uid instead!")
