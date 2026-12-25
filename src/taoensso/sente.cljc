@@ -422,6 +422,8 @@
 
     :ch-recv ; core.async channel to receive `event-msg`s (internal or from clients).
     :send-fn                     ; (fn [user-id ev] for server>user push.
+    :broadcast-fn                ; (fn [user-ids ev]) for server>users push.
+                                 ; `user-ids` may be a set, sequential, or :all.
     :ajax-post-fn                ; Ring handler for CSRF-POST + chsk URL.
     :ajax-get-or-ws-handshake-fn ; Ring handler for Ring GET  + chsk URL.
     :connected-uids ; Watchable, read-only (atom {:ws #{_} :ajax #{_} :any #{_}}).
@@ -599,6 +601,41 @@
 
             newly-disconnected?))
 
+        flush-uid-buffer! ; push a uid's buffered evs now
+        (fn [conn-type uid ?ev-uuid]
+          (when-let [pulled
+                     (swap-in! send-buffers_ [conn-type]
+                       (fn [m]
+                         ;; Don't actually flush unless the event buffered
+                         ;; with _this_ send call is still buffered (awaiting
+                         ;; flush). This means that we'll have many (go
+                         ;; block) buffer flush calls that'll noop. They're
+                         ;; cheap, and this approach is preferable to
+                         ;; alternatives like flush workers.
+                         ;; `broadcast-fn` passes nil for `?ev-uuid`, since it
+                         ;; has no event of its own in the buffer. Nil means
+                         ;; flush whatever is buffered for this uid, so it goes
+                         ;; before the broadcast event
+                         (let [[_ ev-uuids :as entry] (get m uid)]
+                           (if (and entry
+                                 (or (nil? ?ev-uuid)
+                                   (contains? ev-uuids ?ev-uuid)))
+                             (swapped
+                               (dissoc m uid)
+                               entry)
+                             (swapped m nil)))))]
+
+            (let [[buffered-evs ev-uuids] pulled]
+              (truss/have? vector? buffered-evs)
+              (truss/have? set? ev-uuids)
+
+              (on-packed (push-pack-orderer-for [conn-type uid])
+                packer (= conn-type :ws) buffered-evs nil
+                (fn [error] (throw error))
+                (fn [packed]
+                  (send-buffered-server-evs>clients! conn-type
+                    conns_ uid packed (count buffered-evs)))))))
+
         send-fn ; server>user (by uid) push
         (fn [user-id ev & [{:as opts :keys [flush?]}]]
           (let [uid (if (= user-id :sente/all-users-without-uid) :sente/nil-uid user-id)
@@ -612,33 +649,7 @@
 
                 flush-buffer!
                 (fn [conn-type]
-                  (when-let
-                      [pulled
-                       (swap-in! send-buffers_ [conn-type]
-                         (fn [m]
-                           ;; Don't actually flush unless the event buffered
-                           ;; with _this_ send call is still buffered (awaiting
-                           ;; flush). This means that we'll have many (go
-                           ;; block) buffer flush calls that'll noop. They're
-                           ;; cheap, and this approach is preferable to
-                           ;; alternatives like flush workers.
-                           (let [[_ ev-uuids] (get m uid)]
-                             (if (contains? ev-uuids ev-uuid)
-                               (swapped
-                                 (dissoc m uid)
-                                 (get    m uid))
-                               (swapped m nil)))))]
-
-                    (let [[buffered-evs ev-uuids] pulled]
-                      (truss/have? vector? buffered-evs)
-                      (truss/have? set?    ev-uuids)
-
-                      (on-packed (push-pack-orderer-for [conn-type uid])
-                        packer (= conn-type :ws) buffered-evs nil
-                        (fn [error] (throw error))
-                        (fn [packed]
-                          (send-buffered-server-evs>clients! conn-type
-                            conns_ uid packed (count buffered-evs)))))))]
+                  (flush-uid-buffer! conn-type uid ev-uuid))]
 
             (if (= ev [:chsk/close]) ; Currently undocumented
               (do
@@ -682,6 +693,55 @@
           ;; undefined):
           nil)
 
+        broadcast-fn ; server>users push, pack ev only once per broadcast
+        (fn [user-ids ev]
+          (let [_ (assert-event ev)
+                _ (assert (not= [:chsk/close] ev)
+                          "`broadcast-fn` doesn't support `[:chsk/close]`, use `send-fn` per uid instead!")
+                uid-filter
+                (if (= :all user-ids)
+                  nil
+                  (into #{}
+                        (map #(if (= :sente/all-users-without-uid %) :sente/nil-uid %))
+                        (truss/have [:or set? sequential?] user-ids)))
+                conns @conns_
+                _  (trove/log! {:level :trace, :id :sente.server/broadcast
+                                :data {:uids (if uid-filter uid-filter :all), :ev ev}})]
+            (doseq [conn-type [:ws :ajax]
+                    :let [connected (keys (get conns conn-type))
+                          uids (if uid-filter (filterv uid-filter connected) (vec connected))]
+                    :when (seq uids)]
+
+              ;; Send anything already buffered first, to preserve order
+              (doseq [uid uids]
+                (truss/try*
+                  (flush-uid-buffer! conn-type uid nil)
+                  (catch :all t
+                    (trove/log! {:level :error, :id :sente.server/broadcast-flush-failure,
+                                 :error t, :data {:uid uid, :conn-type conn-type}}))))
+
+              (let [queued-sends
+                    (mapv
+                      (fn [uid]
+                        ((push-pack-orderer-for [conn-type uid])
+                         (fn [?packed]
+                           (when-some [packed ?packed]
+                             (send-buffered-server-evs>clients! conn-type conns_ uid packed 1)))))
+                      uids)
+                    deliver-all!
+                    (fn [?packed]
+                      (doseq [send! queued-sends]
+                        (truss/try* (send! ?packed)
+                          (catch :all t
+                            (trove/log! {:level :error, :id :sente.server/broadcast-send-failure,
+                                         :error t, :data {:conn-type conn-type}})))))]
+                ;; Pack once
+                (on-packed nil packer (= :ws conn-type) [ev] nil
+                  (fn [_error] (deliver-all! nil))
+                  (fn [packed] (deliver-all! packed)))))
+            ;; Server-side send is async so nothing useful to return
+            nil))
+
         bad-csrf?
         (fn [ring-req]
           (if (nil? csrf-token-fn)
@@ -722,11 +782,13 @@
         ev-msg-const
         {:ch-recv        ch-recv
          :send-fn        send-fn
+         :broadcast-fn   broadcast-fn
          :connected-uids connected-uids_
          :send-buffers   send-buffers_}]
 
     {:ch-recv         ch-recv
      :send-fn         send-fn
+     :broadcast-fn    broadcast-fn
      :connected-uids_ connected-uids_
      :connected-uids  connected-uids_ ; For back compatibility
      :private         {:conns_        conns_
